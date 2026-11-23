@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Drive an app's AgentControl surface (its in-app MCP server) from a terminal.
+
+    agentctl tools                              list the tools, one line each
+    agentctl call <tool> [key=value ...]        call a tool; values are JSON when they parse, otherwise text
+    agentctl call <tool> --json '{"k": 1}'      call a tool with a JSON object of arguments
+    agentctl screenshot <file.png> [key=value]  save a screenshot rendered by the app
+    agentctl save <file> <tool> [key=value ...] save a tool's text answer to a file:
+                                                agentctl save state.json app_info
+
+Options (before the command): --url URL, --token TOKEN, --device UDID, --bundle ID, --raw (print the whole JSON-RPC
+result). The URL comes from --url, else AGENT_CONTROL_URL, else http://localhost:<port>/mcp, where the port is the one
+the app last listened on in the Simulator's app container (else AGENT_CONTROL_PORT, else 7420). The token comes from
+--token, else AGENT_CONTROL_TOKEN, else the app's stored token in the Simulator's app container (--device,
+AGENT_CONTROL_DEVICE, else "booted"). The app container is looked up only when the URL or the token is missing, and
+then the app's bundle ID must come from --bundle or AGENT_CONTROL_BUNDLE. The stored values are the user defaults keys
+agentControl.port and agentControl.token, which hosts following AgentControl's convention keep.
+Exits 1 when a tool answers with an error (and when `screenshot` saves a blank, one-colour picture), 2 on a usage
+or connection problem.
+"""
+
+import base64
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+DEFAULT_PORT = 7420
+# The screenshot tool starts its caption with this when the picture is one colour throughout.
+BLANK_MARKER = "BLANK PICTURE"
+
+
+def fail(message, code=2):
+    print(f"agentctl: {message}", file=sys.stderr)
+    sys.exit(code)
+
+
+def app_defaults(device, bundle):
+    """The app's user defaults in a Simulator, or {} when they cannot be read.
+
+    Read through the Simulator's own `defaults` (so through cfprefsd), since the plist file on disk can lag behind
+    what the app has just written."""
+    try:
+        container = subprocess.run(["xcrun", "simctl", "get_app_container", device, bundle, "data"], capture_output=True, text=True, check=True).stdout.strip()
+        domain = os.path.join(container, "Library", "Preferences", bundle)
+        exported = subprocess.run(["xcrun", "simctl", "spawn", device, "defaults", "export", domain, "-"], capture_output=True, check=True).stdout
+        return plistlib.loads(exported)
+    except (OSError, subprocess.CalledProcessError, plistlib.InvalidFileException):
+        return {}
+
+
+def parse_options(argv):
+    options = {"url": os.environ.get("AGENT_CONTROL_URL"), "token": os.environ.get("AGENT_CONTROL_TOKEN"), "device": os.environ.get("AGENT_CONTROL_DEVICE", "booted"), "bundle": os.environ.get("AGENT_CONTROL_BUNDLE"), "raw": False}
+    rest = []
+    index = 0
+    while index < len(argv):
+        argument = argv[index]
+        if argument in ("--url", "--token", "--device", "--bundle") and index + 1 < len(argv):
+            options[argument[2:]] = argv[index + 1]
+            index += 2
+            continue
+        if argument == "--raw":
+            options["raw"] = True
+        else:
+            rest.append(argument)
+        index += 1
+    if not rest or rest[0] in ("-h", "--help", "help"):
+        return options, rest
+    if not options["url"] or not options["token"]:
+        if not options["bundle"]:
+            fail("no URL or token: pass --url and --token (or set AGENT_CONTROL_URL and AGENT_CONTROL_TOKEN), or name the app with --bundle or AGENT_CONTROL_BUNDLE so they can be read from its Simulator container.")
+        defaults = app_defaults(options["device"], options["bundle"])
+        options["url"] = options["url"] or f"http://localhost:{defaults.get('agentControl.port') or os.environ.get('AGENT_CONTROL_PORT') or DEFAULT_PORT}/mcp"
+        options["token"] = options["token"] or defaults.get("agentControl.token")
+    if not options["token"]:
+        fail(f"no token: pass --token, set AGENT_CONTROL_TOKEN, or run {options['bundle']} (debug build) in a booted Simulator first.")
+    return options, rest
+
+
+def rpc(options, method, params=None):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}).encode()
+    request = urllib.request.Request(options["url"], data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": f"Bearer {options['token']}",
+        "MCP-Protocol-Version": "2025-11-25",
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=330) as response:
+            reply = json.load(response)
+    except urllib.error.HTTPError as error:
+        fail(f"HTTP {error.code} from {options['url']}: {error.read().decode(errors='replace')}")
+    except (urllib.error.URLError, OSError) as error:
+        fail(f"cannot reach {options['url']}: {error}. Is the app running (debug build)?")
+    if "error" in reply:
+        fail(f"{method} failed: {reply['error'].get('message')}")
+    return reply["result"]
+
+
+def arguments_from(pairs):
+    if pairs[:1] == ["--json"]:
+        if len(pairs) < 2:
+            fail("--json needs a JSON object")
+        return json.loads(pairs[1])
+    values = {}
+    for pair in pairs:
+        key, separator, text = pair.partition("=")
+        if not separator:
+            fail(f"argument {pair!r} is not key=value")
+        try:
+            values[key] = json.loads(text)
+        except json.JSONDecodeError:
+            values[key] = text
+    return values
+
+
+def print_result(result, raw):
+    if raw:
+        print(json.dumps(result, indent=2))
+    elif "structuredContent" in result:
+        print(json.dumps(result["structuredContent"], indent=2, sort_keys=True))
+    else:
+        for item in result.get("content", []):
+            print(item["text"] if item.get("type") == "text" else f"[{item.get('type')} {item.get('mimeType', '')}, {len(item.get('data', ''))} base64 characters]")
+    if result.get("isError"):
+        sys.exit(1)
+
+
+def main():
+    options, rest = parse_options(sys.argv[1:])
+    if not rest or rest[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    command = rest[0]
+    if command == "tools":
+        for tool in rpc(options, "tools/list")["tools"]:
+            print(f"{tool['name']}: {tool['description']}")
+    elif command == "call" and len(rest) >= 2:
+        print_result(rpc(options, "tools/call", {"name": rest[1], "arguments": arguments_from(rest[2:])}), options["raw"])
+    elif command == "screenshot" and len(rest) >= 2:
+        result = rpc(options, "tools/call", {"name": "screenshot", "arguments": arguments_from(rest[2:])})
+        images = [item for item in result.get("content", []) if item.get("type") == "image"]
+        if result.get("isError") or not images:
+            print_result(result, options["raw"])
+            sys.exit(1)
+        with open(rest[1], "wb") as file:
+            file.write(base64.b64decode(images[0]["data"]))
+        captions = [item["text"] for item in result["content"] if item.get("type") == "text"]
+        print(f"Saved {rest[1]}. {' '.join(captions)}")
+        if any(caption.startswith(BLANK_MARKER) for caption in captions):
+            print(f"agentctl: {rest[1]} is a blank picture (one colour throughout); it does not show the app.", file=sys.stderr)
+            sys.exit(1)
+    elif command == "save" and len(rest) >= 3:
+        result = rpc(options, "tools/call", {"name": rest[2], "arguments": arguments_from(rest[3:])})
+        texts = [item["text"] for item in result.get("content", []) if item.get("type") == "text"]
+        if result.get("isError") or not texts:
+            print_result(result, options["raw"])
+            sys.exit(1)
+        directory = os.path.dirname(rest[1])
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(rest[1], "w", encoding="utf-8") as file:
+            file.write(texts[0])
+        print(f"Saved {rest[1]} ({len(texts[0].encode())} bytes) from {rest[2]}.")
+    else:
+        fail(f"unknown command {' '.join(rest)!r}; run agentctl --help")
+
+
+if __name__ == "__main__":
+    main()
