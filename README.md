@@ -14,11 +14,11 @@ It is meant for development: an agent can set up state, perform actions, read re
 
 ## Adding the dependency
 
-The package has no repository or tag yet, so add it by local path:
+Add it by URL:
 
 ```swift
 dependencies: [
-	.package(path: "../AgentControl"),
+	.package(url: "https://github.com/ios-tooling/AgentControl", from: "0.1.0"),
 ],
 targets: [
 	.target(name: "MyAppControl", dependencies: [

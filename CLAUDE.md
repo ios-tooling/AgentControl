@@ -4,12 +4,11 @@ This file guides coding agents working in this package. `AGENTS.md` and `CLAUDE.
 
 AgentControl is an in-app MCP server for agents and tests. A host app registers tools (and optionally a navigator), and AgentControl serves them over Streamable HTTP with a bearer token, in debug builds. It holds nothing app-specific. `README.md` is the adopter's guide (setup, the API, the conventions, connecting); keep it accurate when the behaviour changes.
 
-It moved out of the Handwriting package (`../Handwriting`) on 2026-11-22. It has no remote or tag yet, so hosts depend on it by local path (`.package(path: "../AgentControl")`).
+It moved out of the Handwriting package (`../Handwriting`) on 2026-11-22. Its repository is `https://github.com/ios-tooling/AgentControl`; hosts depend on a tagged release (`.package(url: "https://github.com/ios-tooling/AgentControl", from: "0.1.0")`), or on a local checkout by path while it is being changed alongside a host.
 
 ## Who uses it
 
-- Handwriting's two apps, by local path: the Handwriting Lab (`HandwritingLabUI/Control/`, port 7420) and the Handwriting Notepad (`NotepadUI/Control/`, port 7421). Their `LabControl.swift` and `NotepadControl.swift` are the worked examples of a host.
-- Prometheus6 (a time tracker) is planned next.
+- Handwriting's two apps: the Handwriting Lab (`HandwritingLabUI/Control/`, port 7420) and the Handwriting Notepad (`NotepadUI/Control/`, port 7421). Their `LabControl.swift` and `NotepadControl.swift` are the worked examples of a host.
 
 A change to the public API breaks those hosts. Check them before renaming or removing anything public.
 
