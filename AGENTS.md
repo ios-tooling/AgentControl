@@ -1,6 +1,8 @@
 # AgentControl
 
-This file guides coding agents working in this package. `AGENTS.md` and `CLAUDE.md` are kept identical: change both together.
+Landing: land (set 2026-12-14)
+
+This file guides coding agents working in this package.
 
 AgentControl is an in-app MCP server for agents and tests. A host app registers tools (and optionally a navigator), and AgentControl serves them over Streamable HTTP with a bearer token, in debug builds. It holds nothing app-specific. `README.md` is the adopter's guide (setup, the API, the conventions, connecting); keep it accurate when the behaviour changes.
 
